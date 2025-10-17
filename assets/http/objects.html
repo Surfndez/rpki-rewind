@@ -142,14 +142,12 @@
                 }
             );
             timeline.on("click", (properties) => {  
-                if(properties.item){
+                if (properties.item) {
                     const item = visItems.get(properties.item);
-                    var win = window.open("", "Title", "toolbar=no,location=no,directories=no,status=no,menubar=no,scrollbars=yes,resizable=yes,width=780,height=500");
+                    let win = window.open("", "Title", "toolbar=no,location=no,directories=no,status=no,menubar=no,scrollbars=yes,resizable=yes,width=780,height=500");
                     win.document.body.innerHTML = item.roaContent;
-                    // window.location.hash = "roa-" + item.id;
                 }
             });
-            // document.getElementById("objects").innerHTML = content;
         }
     </script>
 </body>
