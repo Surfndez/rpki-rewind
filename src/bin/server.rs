@@ -120,9 +120,9 @@ impl App {
         let rrdps = || -> Option<Vec<String>> {
             let root = value.as_object()?;
             let mut result: Vec<String> = Vec::new();
-            let mut rrdp: Vec<String> = root["rrdp"].as_object()?
+            let mut rrdp: Vec<String> = root.get("rrdp")?.as_object()?
                 .keys().cloned().collect();
-            let mut rsync: Vec<String> = root["rsync"].as_object()?
+            let mut rsync: Vec<String> = root.get("rsync")?.as_object()?
                 .keys().cloned().collect();
             result.append(&mut rrdp);
             result.append(&mut rsync);
