@@ -41,14 +41,18 @@ CREATE TABLE aspas (
     PRIMARY KEY(id)
 );
 
+CREATE INDEX IF NOT EXISTS idx_events_timestamp ON events (timestamp);
+
 CREATE INDEX IF NOT EXISTS idx_objects_uri ON objects (uri);
+CREATE INDEX IF NOT EXISTS idx_objects_uri_disappeared_on ON objects (uri, disappeared_on);
 CREATE INDEX IF NOT EXISTS idx_objects_publication_point ON objects (publication_point);
 CREATE INDEX IF NOT EXISTS idx_objects_visible_on ON objects (visible_on);
 CREATE INDEX IF NOT EXISTS idx_objects_disappeared_on ON objects (disappeared_on);
--- CREATE INDEX IF NOT EXISTS idx_objects_content_json ON objects USING gin (content_json);
 
 CREATE INDEX IF NOT EXISTS idx_roas_prefix ON roas (prefix);
 CREATE INDEX IF NOT EXISTS idx_roas_as_id ON roas (as_id);
+CREATE INDEX IF NOT EXISTS idx_roas_object_id ON roas (object_id);
 
 CREATE INDEX IF NOT EXISTS idx_aspas_customer ON aspas (customer);
 CREATE INDEX IF NOT EXISTS idx_aspas_provider ON aspas (provider);
+CREATE INDEX IF NOT EXISTS idx_aspas_object_id ON aspas (object_id);
