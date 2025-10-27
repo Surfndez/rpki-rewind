@@ -1,15 +1,24 @@
 use std::path::{Path, PathBuf};
 
+use base64::{prelude::BASE64_URL_SAFE, Engine};
 use sha2::Digest;
 
 pub fn timestamp() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-pub fn sha256(data: &bytes::Bytes) -> String {
+pub fn sha256(data: impl AsRef<[u8]>) -> String {
     let mut sha256 = sha2::Sha256::new();
     sha256.update(data);
     hex::encode(sha256.finalize())
+}
+
+pub fn base64_encode(data: impl AsRef<[u8]>) -> String {
+    BASE64_URL_SAFE.encode(data)
+}
+
+pub fn base64_decode(data: String) -> Result<Vec<u8>, base64::DecodeError> {
+    BASE64_URL_SAFE.decode(data)
 }
 
 pub fn rsync_path_to_uri(

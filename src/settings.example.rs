@@ -15,3 +15,5 @@ pub const DB_PASS: &str = "";
 pub const DB_HOST: &str = "localhost";
 pub const DB_NAME: &str = "";
 
+/// Where to store the Rewind state to allow for restarts
+pub const SAVE_STATE: &str = "/tmp/rewind-state";

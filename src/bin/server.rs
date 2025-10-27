@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::error::Error;
-use std::io::Read;
+use std::io::{BufRead, Read, Write};
+use std::path::PathBuf;
 use std::{collections::HashMap, fmt::Display};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -43,21 +44,80 @@ impl App {
     }
 
     pub async fn main(&self) {
-        colog::default_builder().filter_level(log::LevelFilter::Info).init();
+        simple_logger::SimpleLogger::new()
+            .with_level(log::LevelFilter::Info)
+            .init()
+            .unwrap();
 
         let database = Arc::new(Database::new().await);
         if let Err(err) = database.add_startup(utils::timestamp()).await {
             error!("{}", err);
+            return;
         };
 
+        let mut runners = HashMap::new();
+        let paths = match std::fs::read_dir(settings::SAVE_STATE) {
+            Ok(paths) => paths,
+            Err(err) => {
+                error!("Cannot load saved state: {}", err);
+                return;
+            }
+        };
+        for path in paths {
+            match path {
+                Ok(path) => {
+                    let runner = match Runner::restore_state(
+                        database.clone(), path.path()
+                    ) {
+                        Ok(runner) => runner,
+                        Err(err) => {
+                            error!("Could not restore state: {}", err);
+                            continue;
+                        }
+                    };
+                    let url = runner.url.clone();
+                    info!("Restoring state for {}", url);
+                    runners.insert(url, runner);
+                },
+                Err(err) => {
+                    error!("Cannot load path: {}", err);
+                }
+            }
+        }
+
         let mut scheduler = AsyncScheduler::with_tz(chrono::Utc);
-        let runners = Arc::new(RwLock::new(HashMap::new()));
+        let runners = Arc::new(RwLock::new(runners));
         let rn = runners.clone();
         let db = database.clone();
         scheduler.every(settings::UPDATE_RRDP.seconds())
             .run(move || Self::update_runners(db.to_owned(), rn.to_owned()));
 
         Self::update_runners(database.clone(), runners.clone()).await;
+
+        ctrlc::set_handler(move || {
+            info!("Received termination signal, saving state...");
+            let runners = runners.clone();
+            let mut runners = runners.blocking_write();
+            if let Err(e) = std::fs::remove_dir_all(settings::SAVE_STATE) {
+                error!("Failed to clear directory: {}", e);
+                std::process::exit(1);
+            }
+            if let Err(e) = std::fs::create_dir(settings::SAVE_STATE) {
+                error!("Failed to create directory: {}", e);
+                std::process::exit(1);
+            }
+            runners.retain(|endpoint, runner| {
+                info!("Saving {}", endpoint);
+                runner.stop();
+                info!("Acquired lock for {}", endpoint);
+                if let Err(e) = runner.save_state() {
+                    error!("Failed to save {}: {}", endpoint, e);
+                }
+                false
+            });
+            info!("Shutting down");
+            std::process::exit(0);
+        }).expect("Could not set Ctrl-C handler");
 
         loop {
             scheduler.run_pending().await;
@@ -67,9 +127,9 @@ impl App {
 
     async fn update_runners(database: Arc<Database>, runners: Arc<RwLock<HashMap<String, Runner>>>) {
         match Self::fetch_urls().await {
-            Ok(rrdps) => {
+            Ok(endpoints) => {
                 let mut runners = runners.write().await;
-                for url in &rrdps {
+                for url in &endpoints {
                     if !&runners.contains_key(url) {
                         let _ = &runners.insert(
                             url.to_string(), 
@@ -78,7 +138,7 @@ impl App {
                     }
                 }
                 runners.retain(|k, v: &mut Runner| {
-                    if !rrdps.contains(k) {
+                    if !endpoints.contains(k) {
                         v.stop();
                         let k = k.clone();
                         let database = database.clone();
@@ -177,14 +237,18 @@ impl Runner {
             rsync_state: Arc::new(RwLock::new(HashSet::new())),
             stop: Arc::new(Mutex::new(false))
         };
-        if url.starts_with("https://") {
-            runner.start_rrdp();
-        } else if url.starts_with("rsync://") {
-            runner.start_rsync();
+        runner.start();
+        runner
+    }
+
+    fn start(&mut self) {
+        if self.url.starts_with("https://") {
+            self.start_rrdp();
+        } else if self.url.starts_with("rsync://") {
+            self.start_rsync();
         } else {
             panic!("I have no idea how this happened");
         }
-        runner
     }
 
     fn download_path<
@@ -358,7 +422,7 @@ impl Runner {
             // Might as well return here, there is nothing we can do
             return Ok(());
         };
-
+        
         let mut notification = notification.write().await;
         let mut download_snapshot = false;
         let mut last_serial = 0;
@@ -616,7 +680,7 @@ impl Runner {
             let mut file = std::fs::File::open(entry.path())?;
             let mut content = Vec::new();
             file.read_to_end(&mut content)?;
-            let hash = utils::sha256(&content.into());
+            let hash = utils::sha256(&content);
 
             let entry_uri = utils::rsync_path_to_uri(
                 &uri, 
@@ -685,6 +749,72 @@ impl Runner {
     pub fn stop(&mut self) {
         let mut stop = self.stop.lock().expect("Stop Mutex err'd");
         *stop = true;
+    }
+}
+
+impl Runner {
+    pub fn save_state(&self) -> Result<(), Box<dyn Error>> {
+        let filename = utils::base64_encode(self.url.clone());
+        let filename = 
+            format!("{}/{}", settings::SAVE_STATE, &filename);
+        if self.url.starts_with("https://") {
+            let notification_file = std::fs::File::create(filename)?;
+            let mut writer = std::io::BufWriter::new(notification_file);
+            if let Some(notification) = 
+                self.notification.blocking_read().as_ref() {
+                notification.write_xml(&mut writer)?;
+            }
+        }
+        else if self.url.starts_with("rsync://") {
+            let rsync_file = std::fs::File::create(filename)?;
+            let mut rsync_file = std::io::BufWriter::new(rsync_file);
+            let rsync_state = self.rsync_state.blocking_read();
+            for (entry_file, entry_hash) in rsync_state.iter() {
+                rsync_file.write_all(
+                    format!("{}\0{}\n", entry_file, entry_hash).as_bytes()
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn restore_state(database: Arc<Database>, path: PathBuf) -> Result<Self, Box<dyn Error>> {
+        let Some(filename) = path.file_name() else {
+            return Err(Box::new(std::io::Error::other("File name missing")));
+        };
+        let filename = filename.to_string_lossy().to_string();
+        let url = String::from_utf8(utils::base64_decode(filename)?)?;
+
+        let mut notification = None;
+        let mut rsync_set = HashSet::new();
+
+        let file = std::fs::File::open(&path)?;
+        let reader = std::io::BufReader::new(file);
+
+        if url.starts_with("https://") {
+            notification = Some(NotificationFile::parse(reader)?);
+        } 
+        else if url.starts_with("rsync://") {
+            for line in reader.lines() {
+                let line = line?;
+                if let Some((entry_file, entry_hash)) = line.split_once("\0") {
+                    rsync_set.insert(
+                        (entry_file.to_string(), entry_hash.to_string())
+                    );
+                }
+            }
+        }
+
+        let mut runner = Runner { 
+            database, 
+            url,
+            notification: Arc::new(RwLock::new(notification)),
+            rsync_state: Arc::new(RwLock::new(rsync_set)),
+            stop: Arc::new(Mutex::new(false))
+        };
+        runner.start();
+
+        Ok(runner)
     }
 }
 

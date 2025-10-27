@@ -10,7 +10,6 @@ use sqlx::{postgres::PgConnectOptions, types::ipnet, ConnectOptions, Pool, Postg
 use crate::settings;
 
 
-
 pub struct Database {
     pool: Pool<Postgres>
 }
